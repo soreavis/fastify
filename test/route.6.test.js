@@ -92,7 +92,7 @@ test('Will not create a HEAD route that is not GET', async t => {
 })
 
 test('HEAD route should handle properly each response type', async t => {
-  t.plan(24)
+  t.plan(35)
 
   const fastify = Fastify({ exposeHeadRoutes: true })
   const resString = 'Found me!'
@@ -100,6 +100,21 @@ test('HEAD route should handle properly each response type', async t => {
   const resBuffer = Buffer.from('I am a buffer!')
   const resStream = stream.Readable.from('I am a stream!')
   const resWebStream = ReadableStream.from('I am a web stream!')
+  const resResponse = new Response('I am a response!', { status: 201 })
+  const resEmptyResponse = new Response(null, { status: 204 })
+  const resUsedResponse = new Response('I am used!')
+  // read, then unlocked, so only bodyUsed marks it as used
+  const usedReader = resUsedResponse.body.getReader()
+  await usedReader.read()
+  usedReader.releaseLock()
+  const resLockedResponse = new Response('I am locked!')
+  resLockedResponse.body.getReader()
+
+  // a HEAD reply has no body, so take the error code from the hook
+  let errorCode
+  fastify.addHook('onError', async (req, reply, err) => {
+    errorCode = err.code
+  })
 
   fastify.route({
     method: 'GET',
@@ -147,6 +162,38 @@ test('HEAD route should handle properly each response type', async t => {
     path: '/web-stream',
     handler: (req, reply) => {
       return resWebStream
+    }
+  })
+
+  fastify.route({
+    method: 'GET',
+    path: '/response',
+    handler: (req, reply) => {
+      return resResponse
+    }
+  })
+
+  fastify.route({
+    method: 'GET',
+    path: '/empty-response',
+    handler: (req, reply) => {
+      return resEmptyResponse
+    }
+  })
+
+  fastify.route({
+    method: 'GET',
+    path: '/used-response',
+    handler: (req, reply) => {
+      return resUsedResponse
+    }
+  })
+
+  fastify.route({
+    method: 'GET',
+    path: '/locked-response',
+    handler: (req, reply) => {
+      return resLockedResponse
     }
   })
 
@@ -203,6 +250,37 @@ test('HEAD route should handle properly each response type', async t => {
   t.assert.strictEqual(res.headers['content-type'], undefined)
   t.assert.strictEqual(res.headers['content-length'], undefined)
   t.assert.strictEqual(res.body, '')
+
+  res = await fastify.inject({
+    method: 'HEAD',
+    url: '/response'
+  })
+  t.assert.strictEqual(res.statusCode, 201)
+  t.assert.strictEqual(res.headers['content-type'], 'text/plain;charset=UTF-8')
+  t.assert.strictEqual(res.headers['content-length'], undefined)
+  t.assert.strictEqual(res.body, '')
+  t.assert.strictEqual(resResponse.bodyUsed, true)
+
+  res = await fastify.inject({
+    method: 'HEAD',
+    url: '/empty-response'
+  })
+  t.assert.strictEqual(res.statusCode, 204)
+  t.assert.strictEqual(res.body, '')
+
+  res = await fastify.inject({
+    method: 'HEAD',
+    url: '/used-response'
+  })
+  t.assert.strictEqual(res.statusCode, 500)
+  t.assert.strictEqual(errorCode, 'FST_ERR_REP_RESPONSE_BODY_CONSUMED')
+
+  res = await fastify.inject({
+    method: 'HEAD',
+    url: '/locked-response'
+  })
+  t.assert.strictEqual(res.statusCode, 500)
+  t.assert.strictEqual(errorCode, 'FST_ERR_REP_READABLE_STREAM_LOCKED')
 })
 
 test('HEAD route should respect custom onSend handlers', async t => {
